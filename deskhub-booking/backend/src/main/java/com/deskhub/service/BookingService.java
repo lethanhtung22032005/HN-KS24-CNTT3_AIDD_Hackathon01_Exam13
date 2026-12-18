@@ -1,6 +1,9 @@
 package com.deskhub.service;
 
 import com.deskhub.dto.CreateBookingRequest;
+import com.deskhub.dto.ExtendBookingRequest;
+import com.deskhub.model.ExtensionLog;
+import com.deskhub.repository.ExtensionLogRepository;
 import com.deskhub.exception.ApiException;
 import com.deskhub.model.Booking;
 import com.deskhub.model.BookingStatus;
@@ -8,11 +11,15 @@ import com.deskhub.model.Zone;
 import com.deskhub.model.ZoneType;
 import com.deskhub.repository.BookingRepository;
 import com.deskhub.repository.ZoneRepository;
+import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.LocalDate;
 import java.time.format.DateTimeParseException;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import com.fasterxml.jackson.databind.JsonNode;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -21,18 +28,23 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class BookingService {
   public static final int MAX_BOOKING_DAYS = 14;
+  public static final int MAX_EXTENSIONS = 3;
+  public static final int MAX_CUSTOMER_ACTIVE_DAYS = 20;
   private static final List<BookingStatus> ACTIVE_STATUSES = List.of(BookingStatus.RESERVED, BookingStatus.ACTIVE);
 
   private final BookingRepository bookingRepository;
   private final ZoneRepository zoneRepository;
+  private final ExtensionLogRepository extensionLogRepository;
   private final String configuredToday;
 
   public BookingService(
       BookingRepository bookingRepository,
       ZoneRepository zoneRepository,
+      ExtensionLogRepository extensionLogRepository,
       @Value("${deskhub.today:2026-12-15}") String configuredToday) {
     this.bookingRepository = bookingRepository;
     this.zoneRepository = zoneRepository;
+    this.extensionLogRepository = extensionLogRepository;
     this.configuredToday = configuredToday;
   }
 
@@ -101,12 +113,13 @@ public class BookingService {
     return bookings;
   }
 
-  /** True when on at least one day of the period every seat of the zone is held by another booking. */
-  private boolean isZoneFull(Zone zone, LocalDate start, LocalDate end) {
+  /** True when on at least one day of the period every seat of the zone is held by other bookings. */
+  private boolean isZoneFull(Zone zone, LocalDate start, LocalDate end, Long excludeBookingId) {
     List<Booking> holding = bookingRepository.findByZoneIdAndStatusIn(zone.getId(), ACTIVE_STATUSES);
     for (LocalDate day = start; !day.isAfter(end); day = day.plusDays(1)) {
       final LocalDate current = day;
       long used = holding.stream()
+          .filter(other -> excludeBookingId == null || !other.getId().equals(excludeBookingId))
           .filter(other -> !other.getStartDate().isAfter(current) && !other.getEndDate().isBefore(current))
           .count();
       if (used >= zone.getSeatCount()) {
@@ -137,7 +150,7 @@ public class BookingService {
     if (days > MAX_BOOKING_DAYS) {
       throw new ApiException(HttpStatus.BAD_REQUEST, "A booking lasts at most 14 days");
     }
-    if (isZoneFull(zone, startDate, endDate)) {
+    if (isZoneFull(zone, startDate, endDate, null)) {
       throw new ApiException(HttpStatus.CONFLICT, "The zone has no free seat on at least one day of this period");
     }
 
@@ -165,5 +178,92 @@ public class BookingService {
     }
     booking.setStatus(BookingStatus.ACTIVE);
     return bookingRepository.save(booking);
+  }
+
+  private int parseExtraDays(ExtendBookingRequest request) {
+    if (request == null || request.getExtraDays() == null || request.getExtraDays().isNull()) {
+      throw new ApiException(HttpStatus.BAD_REQUEST, "extraDays must be an integer between 1 and 10");
+    }
+    JsonNode node = request.getExtraDays();
+    if (!node.isNumber() || !node.isIntegralNumber() || !node.canConvertToInt()) {
+      throw new ApiException(HttpStatus.BAD_REQUEST, "extraDays must be an integer between 1 and 10");
+    }
+    int extraDays = node.asInt();
+    if (extraDays < 1 || extraDays > 10) {
+      throw new ApiException(HttpStatus.BAD_REQUEST, "extraDays must be an integer between 1 and 10");
+    }
+    return extraDays;
+  }
+
+  private int calculateExtensionFee(int dailyRate, int extraDays) {
+    int fullPriceDays = Math.min(extraDays, 5);
+    int discountedDays = Math.max(extraDays - 5, 0);
+    int discountedFee = BigDecimal.valueOf(dailyRate)
+        .multiply(BigDecimal.valueOf(discountedDays))
+        .multiply(new BigDecimal("0.7"))
+        .setScale(0, RoundingMode.HALF_UP)
+        .intValueExact();
+    return dailyRate * fullPriceDays + discountedFee;
+  }
+
+  @Transactional
+  public Map<String, Object> extendBooking(Long id, ExtendBookingRequest request) {
+    int extraDays = parseExtraDays(request);
+    Booking booking = bookingRepository.findById(id)
+        .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "Booking not found"));
+
+    if (!ACTIVE_STATUSES.contains(booking.getStatus())) {
+      throw new ApiException(HttpStatus.CONFLICT, "Only RESERVED or ACTIVE bookings can be extended");
+    }
+
+    LocalDate today = getToday();
+    if (booking.getEndDate().isBefore(today)) {
+      throw new ApiException(HttpStatus.CONFLICT, "Cannot extend a booking whose endDate is before today");
+    }
+    if (booking.getExtensionCount() >= MAX_EXTENSIONS) {
+      throw new ApiException(HttpStatus.CONFLICT, "A booking can be extended at most 3 times");
+    }
+
+    LocalDate oldEnd = booking.getEndDate();
+    LocalDate newEnd = oldEnd.plusDays(extraDays);
+
+    int otherCustomerDays = bookingRepository.findByStatusIn(ACTIVE_STATUSES).stream()
+        .filter(other -> !other.getId().equals(booking.getId()))
+        .filter(other -> other.getCustomerName().equals(booking.getCustomerName()))
+        .mapToInt(other -> lengthOf(other.getStartDate(), other.getEndDate()))
+        .sum();
+    int totalCustomerDays = otherCustomerDays + lengthOf(booking.getStartDate(), newEnd);
+    if (totalCustomerDays > MAX_CUSTOMER_ACTIVE_DAYS) {
+      throw new ApiException(HttpStatus.CONFLICT, "Customer total active/reserved days cannot exceed 20");
+    }
+
+    if (isZoneFull(booking.getZone(), oldEnd.plusDays(1), newEnd, booking.getId())) {
+      throw new ApiException(HttpStatus.CONFLICT, "The zone has no free seat on at least one added day");
+    }
+
+    int fee = calculateExtensionFee(booking.getZone().getDailyRate(), extraDays);
+    booking.setEndDate(newEnd);
+    booking.setExtensionCount(booking.getExtensionCount() + 1);
+    booking.setExtensionFee(booking.getExtensionFee() + fee);
+    Booking savedBooking = bookingRepository.save(booking);
+
+    ExtensionLog log = new ExtensionLog();
+    log.setBookingId(savedBooking.getId());
+    log.setOldEndDate(oldEnd);
+    log.setNewEndDate(newEnd);
+    log.setExtraDays(extraDays);
+    log.setFee(fee);
+    log.setExtendedOn(today);
+    extensionLogRepository.save(log);
+
+    List<ExtensionLog> history = extensionLogRepository.findByBookingIdOrderByIdAsc(savedBooking.getId());
+    return Map.of("booking", savedBooking, "fee", fee, "history", history);
+  }
+
+  public List<ExtensionLog> getExtensions(Long id) {
+    if (!bookingRepository.existsById(id)) {
+      throw new ApiException(HttpStatus.NOT_FOUND, "Booking not found");
+    }
+    return extensionLogRepository.findByBookingIdOrderByIdAsc(id);
   }
 }
