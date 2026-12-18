@@ -22,9 +22,12 @@ h1 { color: #0f766e; margin-bottom: 4px; }
 }
 .filter-row {
   display: flex;
+  flex-wrap: wrap;
   gap: 10px;
   margin-bottom: 12px;
 }
+.actions-cell { white-space: nowrap; }
+.actions-cell button { padding: 6px 10px; font-size: 13px; }
 input, select, button {
   padding: 8px 10px;
   border: 1px solid #cbd5e1;
