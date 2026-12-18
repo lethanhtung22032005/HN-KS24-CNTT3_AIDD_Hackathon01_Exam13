@@ -173,5 +173,49 @@ $ GET reports/monthly
 Dán kết quả `git log --oneline`, `git diff --stat <commit đầu> HEAD`, `git status` và `npm run build` (trong `frontend/`). Ghi 1–2 câu nhận xét: có tệp nào bị sửa ngoài phạm vi không.
 
 ```text
-(Dán kết quả tại đây)
+$ git log --oneline
+b15edbc docs: submission evidence and agent code review
+28c4cc4 docs: log of prompts given to the Antigravity agent
+3cf6cc6 feat(4.3 ui): check-out and monthly report (Antigravity agent, step 7)
+6b2ad2a feat(4.3): check-out and monthly report (Antigravity agent, step 6)
+b205876 feat(4.2 ui): extend and extension history (Antigravity agent, step 5)
+f4a0950 feat(4.2): extension endpoint, fee, booking_extensions history (Antigravity agent, step 4)
+7c98df9 feat(4.1 ui): zoneType filter and check-in button (Antigravity agent, step 3)
+5618e37 feat(4.1): name search, zoneType filter, check-in (Antigravity agent, step 2)
+b506721 docs: project conventions, spec and plan
+53daee5 chore: initial starter-kit (unmodified)
+
+$ git diff --stat 53daee5 HEAD
+ AGENTS.md                                          |  28 +++
+ AGENT_PROMPTS.md                                   |  23 ++
+ PLAN.md                                            |  17 ++
+ SPEC.md                                            |  62 +++++
+ .../com/deskhub/controller/BookingController.java  |  30 ++-
+ .../com/deskhub/controller/ReportController.java   |  23 ++
+ .../main/java/com/deskhub/dto/CheckOutRequest.java |  10 +
+ .../java/com/deskhub/dto/ExtendBookingRequest.java |  10 +
+ .../main/java/com/deskhub/model/ExtensionLog.java  |  51 ++++
+ .../com/deskhub/repository/BookingRepository.java  |   2 +
+ .../deskhub/repository/ExtensionLogRepository.java |   9 +
+ .../java/com/deskhub/service/BookingService.java   | 199 +++++++++++++++-
+ .../java/com/deskhub/service/ReportService.java    |  82 +++++++
+ deskhub-booking/frontend/src/App.jsx               | 256 ++++++++++++++++++++-
+ deskhub-booking/frontend/src/api/bookingsApi.js    |  42 +++-
+ deskhub-booking/frontend/src/styles.css            |  32 +++
+ submission.md                                      | 127 ++++++++--
+ 17 files changed, 975 insertions(+), 28 deletions(-)
+
+$ git status
+(sạch)
+
+$ npm run build  (frontend/)
+dist/index.html                   0.42 kB │ gzip:  0.28 kB
+dist/assets/index-vZ7RvvHr.css    1.48 kB │ gzip:  0.63 kB
+dist/assets/index-DrQ1ydxi.js   151.67 kB │ gzip: 48.56 kB
+✓ built in 708ms
+
+$ git ls-files | grep -E "\.env$|build/|node_modules|dist/"
+(không có tệp nào)
+
+Nhận xét: (thêm 1 dòng favicon trong frontend/index.html do tôi tự sửa để Console không có lỗi 404)  chỉ sửa BookingController/BookingService/BookingRepository, thêm DTO/model/repository/service/controller mới và frontend App.jsx, bookingsApi.js, styles.css; thêm tài liệu AGENTS/SPEC/PLAN/AGENT_PROMPTS. init.sql, sample-agent.diff, .env.example, package-lock.json và mọi tệp có sẵn khác không bị sửa. Ghi chú: log/diff lấy trước commit cuối chỉ cập nhật phần này của submission.md.
 ```
