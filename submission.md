@@ -1,9 +1,9 @@
 # PHIẾU NỘP BÀI – HACKATHON 01
 
 - **Mã đề:** 13
-- **Họ và tên:** (điền)
+- **Họ và tên:** Lê Thanh Tùng
 - **Lớp:** HN-KS24-CNTT3
-- **Link repository GitHub:** (điền sau khi push: HN-KS24-CNTT3_AIDD_Hackathon01)
+- **Link repository GitHub:** https://github.com/lethanhtung22032005/HN-KS24-CNTT3_AIDD_Hackathon01_Exam13
 - **Hệ điều hành:** Windows 11
 - **Phiên bản Java, Node.js:** Java 17.0.21, Node.js v24.11.1
 
