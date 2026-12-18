@@ -1,5 +1,6 @@
 package com.deskhub.service;
 
+import com.deskhub.dto.CheckOutRequest;
 import com.deskhub.dto.CreateBookingRequest;
 import com.deskhub.dto.ExtendBookingRequest;
 import com.deskhub.model.ExtensionLog;
@@ -30,6 +31,8 @@ public class BookingService {
   public static final int MAX_BOOKING_DAYS = 14;
   public static final int MAX_EXTENSIONS = 3;
   public static final int MAX_CUSTOMER_ACTIVE_DAYS = 20;
+  public static final int MAX_OVERSTAY_DAYS = 3;
+  public static final int LOST_CARD_FEE = 200000;
   private static final List<BookingStatus> ACTIVE_STATUSES = List.of(BookingStatus.RESERVED, BookingStatus.ACTIVE);
 
   private final BookingRepository bookingRepository;
@@ -265,5 +268,49 @@ public class BookingService {
       throw new ApiException(HttpStatus.NOT_FOUND, "Booking not found");
     }
     return extensionLogRepository.findByBookingIdOrderByIdAsc(id);
+  }
+
+  private boolean parseCardReturned(CheckOutRequest request) {
+    if (request == null || request.getCardReturned() == null || request.getCardReturned().isNull()) {
+      throw new ApiException(HttpStatus.BAD_REQUEST, "cardReturned is required and must be a boolean");
+    }
+    JsonNode node = request.getCardReturned();
+    if (node.isBoolean()) {
+      return node.asBoolean();
+    }
+    if (node.isTextual()) {
+      String text = node.asText();
+      if ("true".equals(text)) return true;
+      if ("false".equals(text)) return false;
+    }
+    throw new ApiException(HttpStatus.BAD_REQUEST, "cardReturned must be a boolean (true or false)");
+  }
+
+  @Transactional
+  public Booking checkOut(Long id, CheckOutRequest request) {
+    boolean cardReturned = parseCardReturned(request);
+    Booking booking = bookingRepository.findById(id)
+        .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "Booking not found"));
+    if (booking.getStatus() != BookingStatus.ACTIVE) {
+      throw new ApiException(HttpStatus.CONFLICT, "Only ACTIVE bookings can be checked out");
+    }
+
+    LocalDate today = getToday();
+    int overdueDays = (int) Math.max(0, ChronoUnit.DAYS.between(booking.getEndDate(), today));
+    int overstayFee = booking.getZone().getDailyRate() * Math.min(overdueDays, MAX_OVERSTAY_DAYS);
+    int cardFee = cardReturned ? 0 : LOST_CARD_FEE;
+    int totalDue = overstayFee + cardFee;
+
+    int deposit = booking.getDeposit();
+    int refundAmount = deposit >= totalDue ? deposit - totalDue : 0;
+    int extraCharge = deposit >= totalDue ? 0 : totalDue - deposit;
+
+    booking.setOverstayFee(overstayFee);
+    booking.setCardFee(cardFee);
+    booking.setRefundAmount(refundAmount);
+    booking.setExtraCharge(extraCharge);
+    booking.setStatus(BookingStatus.COMPLETED);
+    booking.setCheckoutDate(today);
+    return bookingRepository.save(booking);
   }
 }
