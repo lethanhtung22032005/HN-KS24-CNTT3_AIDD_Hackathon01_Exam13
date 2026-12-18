@@ -5,15 +5,18 @@ import com.deskhub.exception.ApiException;
 import com.deskhub.model.Booking;
 import com.deskhub.model.BookingStatus;
 import com.deskhub.model.Zone;
+import com.deskhub.model.ZoneType;
 import com.deskhub.repository.BookingRepository;
 import com.deskhub.repository.ZoneRepository;
 import java.time.LocalDate;
 import java.time.format.DateTimeParseException;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
+import java.util.Locale;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 @Service
 public class BookingService {
@@ -57,7 +60,7 @@ public class BookingService {
     return zoneRepository.findAllByOrderByIdAsc();
   }
 
-  public List<Booking> listBookings(String statusFilter, String keyword) {
+  public List<Booking> listBookings(String statusFilter, String zoneTypeFilter, String keyword) {
     BookingStatus status = null;
     if (statusFilter != null && !statusFilter.isEmpty()) {
       try {
@@ -67,15 +70,33 @@ public class BookingService {
       }
     }
 
+    ZoneType zoneType = null;
+    if (zoneTypeFilter != null && !zoneTypeFilter.isEmpty()) {
+      try {
+        zoneType = ZoneType.valueOf(zoneTypeFilter);
+      } catch (IllegalArgumentException ex) {
+        throw new ApiException(HttpStatus.BAD_REQUEST, "Invalid zoneType filter");
+      }
+    }
+
     List<Booking> bookings = bookingRepository.findAllByOrderByIdAsc();
     if (status != null) {
       final BookingStatus targetStatus = status;
       bookings = bookings.stream().filter(b -> b.getStatus() == targetStatus).toList();
     }
-    if (keyword != null && !keyword.isEmpty()) {
-      bookings = bookings.stream()
-          .filter(b -> b.getCustomerName().contains(keyword))
-          .toList();
+    if (zoneType != null) {
+      final ZoneType targetZoneType = zoneType;
+      bookings = bookings.stream().filter(b -> b.getZone().getZoneType() == targetZoneType).toList();
+    }
+    if (keyword != null) {
+      String trimmed = keyword.trim();
+      if (!trimmed.isEmpty()) {
+        String lowered = trimmed.toLowerCase(Locale.ROOT);
+        bookings = bookings.stream()
+            .filter(b -> b.getCustomerName() != null
+                && b.getCustomerName().toLowerCase(Locale.ROOT).contains(lowered))
+            .toList();
+      }
     }
     return bookings;
   }
@@ -128,6 +149,21 @@ public class BookingService {
     booking.setBookingFee(days * zone.getDailyRate());
     booking.setDeposit(zone.getDeposit());
     booking.setStatus(BookingStatus.RESERVED);
+    return bookingRepository.save(booking);
+  }
+
+  @Transactional
+  public Booking checkIn(Long id) {
+    Booking booking = bookingRepository.findById(id)
+        .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "Booking not found"));
+    if (booking.getStatus() != BookingStatus.RESERVED) {
+      throw new ApiException(HttpStatus.CONFLICT, "Only RESERVED bookings can be checked in");
+    }
+    LocalDate today = getToday();
+    if (today.isBefore(booking.getStartDate()) || today.isAfter(booking.getEndDate())) {
+      throw new ApiException(HttpStatus.CONFLICT, "Cannot check in outside the booking period");
+    }
+    booking.setStatus(BookingStatus.ACTIVE);
     return bookingRepository.save(booking);
   }
 }
